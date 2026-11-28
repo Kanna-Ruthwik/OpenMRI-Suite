@@ -13,7 +13,7 @@ class LinearOperator(ABC):
     @abstractmethod
     def adjoint(self,y:NDArray[np.complex128])->NDArray[np.complex128]:
         ...
-    @abstractmethod
+        
     def normal(self, x:NDArray[np.complex128])->NDArray[np.complex128]:
         """Normal operator A^H(A(x))"""
         return self.adjoint(self.forward(x))

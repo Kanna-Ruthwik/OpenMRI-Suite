@@ -1,114 +1,78 @@
-"""MRI dataset loaders preserving complex raw k-sapce and acquisition"""
 
-from __future__ import annotations
 from pathlib import Path
 import numpy as np
-from numpy.typing import NDArray
 
-def load_sample(source:str,slice_idx:int|None=None,num_coils:int=8,size:int=128)->dict[str,object]:
-    """Load either a numerical phantom or a local .h5 / .nii / .m"""
+
+def load_sample(source: str) -> dict[str, object]:
+    """Load a dataset without modifying its original contents."""
 
     path = Path(source)
+
     if not path.exists():
         raise FileNotFoundError(f"Dataset path not found: {path}")
-    if path.suffix in {".h5",".hdf5"}:
+
+    # HDF5
+    if path.suffix.lower() in {".h5", ".hdf5"}:
         import h5py
 
-        with h5py.File(path,"r") as hf:
-            kspace_ds = hf["kspace"]
-            s_idx = slice_idx if slice_idx is not None else kspace_ds.shape[0] // 2
-            kspace = np.asarray(kspace_ds[s_idx],dtype=np.complex128)
-            ref = np.asarray(hf["reconstruction_rss"][s_idx],dtype=np.float64) if "reconstruction_rss" in hf else None
+        with h5py.File(path, "r") as hf:
+
+            def read_group(group):
+                result = {}
+
+                for key, item in group.items():
+                    if isinstance(item, h5py.Dataset):
+                        result[key] = np.asarray(item)
+
+                    elif isinstance(item, h5py.Group):
+                        result[key] = read_group(item)
+
+                return result
+
             return {
                 "source": str(path),
-                "kspace": kspace,
-                "reference": ref,
-                "sensitivities": None,
-                "format": "fastmri_hdf5",
+                "data": read_group(hf),
+                "format": "hdf5",
                 "attrs": dict(hf.attrs),
             }
 
-        if path.name.lower().endswith((".nii", ".nii.gz")):
-            import nibabel as nib  # optional dependency
+    # NIfTI
+    if path.name.lower().endswith((".nii", ".nii.gz")):
+        import nibabel as nib
 
-            vol = np.asarray(nib.load(str(path)).get_fdata(), dtype=np.float64)
-            s_idx = slice_idx if slice_idx is not None else vol.shape[2] // 2
-            sl = vol[:, :, s_idx] if vol.ndim >= 3 else vol
-            sl = sl / max(1e-12, float(np.max(sl)))
-            coils = simulate_birdcage_coils(sl.shape[0], sl.shape[1], num_coils=num_coils)
-            kspace = fft2c(coils * sl[None, :, :].astype(np.complex128))
-            return {
-                "source": str(path),
-                "kspace": kspace,
-                "reference": sl,
-                "sensitivities": coils,
-                "format": "nifti",
-            }
+        nii = nib.load(str(path))
 
-        if path.suffix.lower() == ".mat":
-            from scipy.io import loadmat
+        return {
+            "source": str(path),
+            "data": np.asanyarray(nii.dataobj),
+            "format": "nifti",
+            "attrs": {
+                "affine": nii.affine,
+                "header": nii.header,
+            },
+        }
 
-            data = loadmat(str(path))
+    # MATLAB
+    if path.suffix.lower() == ".mat":
+        from scipy.io import loadmat
 
-            # Remove MATLAB metadata fields
-            data = {
-                key: value
-                for key, value in data.items()
-                if not key.startswith("__")
-            }
+        mat = loadmat(str(path))
 
-            # Find available numerical arrays
-            arrays = {
-                key: value
-                for key, value in data.items()
-                if isinstance(value, np.ndarray)
-                and np.issubdtype(value.dtype, np.number)
-            }
+        data = {
+            key: value
+            for key, value in mat.items()
+            if not key.startswith("__")
+            and isinstance(value, np.ndarray)
+        }
 
-            if not arrays:
-                raise ValueError(f"No numerical arrays found in {path}")
+        if not data:
+            raise ValueError(f"No arrays found in {path}")
 
-            # Select the first available image array
-            key, image = next(iter(arrays.items()))
-            image = np.asarray(image)
-
-            # Extract a 2D slice if necessary
-            if image.ndim >= 3:
-                s_idx = (
-                    slice_idx
-                    if slice_idx is not None
-                    else image.shape[2] // 2
-                )
-                image = image[:, :, s_idx]
-
-            image = np.abs(image).astype(np.float64)
-
-            # Normalize image
-            image = image / max(1e-12, float(np.max(image)))
-
-            # Simulate multi-coil acquisition
-            coils = simulate_birdcage_coils(
-                image.shape[0],
-                image.shape[1],
-                num_coils=num_coils,
-            )
-
-            kspace = fft2c(
-                coils * image[None, :, :].astype(np.complex128)
-            )
-
-            return {
-                "source": str(path),
-                "kspace": kspace,
-                "reference": image,
-                "sensitivities": coils,
-                "format": "mat",
-                "variable": key,
-            }
-
-
+        return {
+            "source": str(path),
+            "data": data,
+            "format": "mat",
+            "attrs": {},
+        }
 
     raise ValueError(f"Unsupported dataset format: {path.suffix}")
-
-
-    
